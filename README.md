@@ -1,137 +1,144 @@
-# Support MVP
+# Suporte MCP
 
-Assistente de suporte técnico orientado a projeto. Cada projeto tem sua própria base de documentos e histórico de chat. O LLM usa ferramentas MCP para consultar arquivos do GitLab e documentos PDF anexados.
+Assistente de suporte técnico com IA. Ajuda atendentes de suporte de nível 1 a responder dúvidas
+sobre os sistemas dos clientes consultando, em linguagem natural, a **documentação em PDF** e o
+**código-fonte no GitLab** de cada projeto, por meio do [Model Context Protocol](https://modelcontextprotocol.io).
+
+Projeto desenvolvido no estágio supervisionado do curso de Ciência da Computação da UNIJUÍ (2026).
+
+![Interface de chat do assistente](docs/img/chat.png)
+
+## O problema
+
+Uma empresa que desenvolve sistemas sob medida para vários clientes acaba com bases de código,
+regras de negócio e documentações muito diferentes entre si. O suporte de nível 1 nem sempre tem
+o conhecimento técnico para interpretar um erro ou localizar uma regra, e muitas dúvidas acabam
+escaladas para os desenvolvedores.
+
+O Suporte MCP dá ao atendente um chat por projeto: o modelo de linguagem decide quais ferramentas
+usar (ler a árvore do repositório, buscar um trecho de código, abrir um documento) e responde com
+base no conteúdo real daquele projeto.
+
+## Funcionalidades
+
+- **Projetos isolados**: cada projeto tem seus documentos, sua integração com o GitLab e seu histórico de conversas.
+- **Documentos em PDF**: upload, extração de texto em um worker separado e divisão em trechos pesquisáveis.
+- **Integração com GitLab** por projeto, com o token de acesso guardado criptografado.
+- **Chat com streaming** (Server-Sent Events), histórico de sessões e título automático da conversa.
+- **10 ferramentas MCP** para navegar em repositórios e documentos (tabela abaixo).
+- **Segurança**: isolamento por projeto, sessão assinada, limites de requisição e recusa de perguntas fora do escopo e de tentativas de prompt injection.
+
+## Arquitetura
+
+![Arquitetura da solução](docs/img/arquitetura.png)
+
+1. O atendente envia a pergunta pela interface web.
+2. A API monta o contexto da conversa e chama o modelo (OpenAI) com as ferramentas disponíveis.
+3. Quando o modelo pede uma ferramenta, o `llm-tool-runtime` da API a executa no servidor MCP,
+   **injetando o `projectId` da sessão**: o modelo nunca escolhe de qual projeto lê os dados.
+4. O ciclo se repete até o modelo ter informação suficiente, e a resposta volta ao navegador via SSE.
+
+### Ferramentas MCP
+
+| Repositório (GitLab) | Documentos (PDF) |
+| --- | --- |
+| `list_repository_tree` | `list_project_documents` |
+| `get_repository_overview` | `get_document_overview` |
+| `search_repository_content` | `search_document_content` |
+| `read_file_excerpt` | `read_document_excerpt` |
+| `read_full_file` | `read_full_document` |
+
+### Segurança
+
+- Tokens do GitLab criptografados com **AES-256-GCM**.
+- Sessão por cookie assinada com **HMAC-SHA256** e com expiração.
+- **Rate limiting** global e por rota sensível (chamadas ao modelo e uploads).
+- Instruções de sistema que restringem o assistente ao projeto e recusam prompt injection,
+  seguindo as recomendações do OWASP Top 10 para aplicações com LLM.
 
 ## Stack
 
-- **Web:** React 19, Vite, Tailwind CSS 4
-- **API:** Fastify 5, Prisma, PostgreSQL
-- **MCP:** `@modelcontextprotocol/sdk`, ferramentas próprias para documentos e repositório
+| Camada | Tecnologias |
+| --- | --- |
+| Interface | React 19, Vite, Tailwind CSS 4, TypeScript |
+| API | Node.js, Fastify 5, Zod, OpenAI SDK |
+| Servidor MCP | `@modelcontextprotocol/sdk`, cliente GitLab próprio |
+| Dados | PostgreSQL 16, Prisma ORM |
+| Testes | Vitest (API, servidor MCP e interface) |
+| Infra | Docker, Docker Compose, nginx |
+
+### Modelo de dados
+
+- `Project` → `ChatSession` → `ChatMessage`
+- `Project` → `GitlabIntegration`
+- `Project` → `ProjectDocument` → `ProjectDocumentChunk`
 
 ## Estrutura
 
 ```text
 .
 ├── apps/
-│   ├── api/                     # API Fastify
-│   ├── mcp-server/              # Servidor MCP
-│   └── web/                     # Frontend React/Vite
-├── docker-compose.coolify.yml   # Deploy via Coolify
+│   ├── api/          # API Fastify: auth, chat, documentos, GitLab, LLM e projetos
+│   ├── mcp-server/   # Servidor MCP com as ferramentas de repositório e documentos
+│   └── web/          # Interface React/Vite
 ├── infra/
-│   ├── compose/                 # local-db.yml (dev)
-│   └── docker/                  # Dockerfiles, entrypoint.sh, nginx.conf
-└── prisma/                      # Schema e migrations
+│   ├── compose/      # Banco local para desenvolvimento
+│   └── docker/       # Dockerfiles, entrypoint e nginx
+├── prisma/           # Schema e migrations
+└── docker-compose.coolify.yml
 ```
 
-## Modelo de Dados
+## Rodando localmente
 
-- `Project` → `ChatSession` → `ChatMessage`
-- `Project` → `GitlabIntegration`
-- `Project` → `ProjectDocument` → `ProjectDocumentChunk`
-
----
-
-## Dev local
-
-**Pré-requisitos:** Node 22+, npm 10+, Docker
-
-**1. Suba o banco**
+**Pré-requisitos:** Node 22+, npm 10+ e Docker.
 
 ```bash
+# 1. Banco (PostgreSQL 16 em localhost:5433)
 docker compose -f infra/compose/local-db.yml up -d
-```
 
-Postgres 16 disponível em `localhost:5433`.
-
-**2. Configure o ambiente**
-
-```bash
+# 2. Variáveis de ambiente
 cp .env.example .env
-```
 
-Edite `.env`:
-
-```env
-DATABASE_URL=postgresql://postgres:postgres@localhost:5433/support_mvp
-PORT=3333
-ALLOWED_ORIGINS=http://localhost:5173
-LLM_API_KEY=           # obrigatório
-LLM_MODEL=             # obrigatório (ex: gpt-5.4-nano)
-LLM_TITLE_MODEL=       # opcional (ex: gpt-5-nano)
-SESSION_SECRET=        # chave para assinatura da sessão
-ENCRYPTION_KEY=        # chave para criptografia de tokens GitLab
-APP_PASSWORD=          # senha de acesso à aplicação
-
-# Opcionais (defaults abaixo)
-SESSION_RETENTION_DAYS=30
-RATE_LIMIT_GLOBAL=60
-RATE_LIMIT_LLM=15
-RATE_LIMIT_UPLOAD=5
-RATE_LIMIT_WINDOW=1m
-```
-
-*OBS: Gere `SESSION_SECRET` e `ENCRYPTION_KEY` com 2 execuções separadas do comando:
-
-`node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`
-
-**3. Instale as dependências**
-
-```bash
+# 3. Dependências e migrations
 npm install
-```
-
-**4. Aplique as migrations**
-
-```bash
 npx prisma migrate dev
-```
 
-**5. Inicie**
-
-```bash
+# 4. API (localhost:3333) e interface (localhost:5173)
 npm run dev
 ```
 
-- Web: `http://localhost:5173`
-- API: `http://localhost:3333`
+No `.env`, preencha pelo menos:
 
----
+| Variável | Descrição |
+| --- | --- |
+| `DATABASE_URL` | Conexão com o PostgreSQL |
+| `LLM_API_KEY` / `LLM_MODEL` | Chave e modelo da OpenAI (`LLM_TITLE_MODEL` opcional, para os títulos) |
+| `SESSION_SECRET` / `ENCRYPTION_KEY` | Chaves de 32 bytes em hexadecimal, geradas separadamente |
+| `APP_PASSWORD` | Senha de acesso à aplicação |
+| `ALLOWED_ORIGINS` | Origem do frontend (CORS) |
 
-## Deploy via Coolify
+Para gerar as chaves:
 
-**Pré-requisitos:** repositório acessível pelo Coolify, conexão a um banco/schema PostgreSQL
-
-**1. Crie um novo serviço no Coolify via Git**
-
-- Build Pack: **Docker Compose**
-- Arquivo de compose: `docker-compose.coolify.yml`
-
-**2. Configure as variáveis de ambiente no Coolify**
-
-```env
-DATABASE_URL=          # connection string do banco
-LLM_API_KEY=           # obrigatório
-LLM_MODEL=             # obrigatório
-LLM_TITLE_MODEL=       # opcional
-SESSION_SECRET=        # chave para assinatura da sessão
-ENCRYPTION_KEY=        # chave para criptografia de tokens GitLab
-APP_PASSWORD=          # senha de acesso à aplicação
-ALLOWED_ORIGINS=       # URL pública do frontend (ex: https://app.exemplo.com)
-
-# Opcionais (defaults abaixo)
-SESSION_RETENTION_DAYS=30
-RATE_LIMIT_GLOBAL=60
-RATE_LIMIT_LLM=15
-RATE_LIMIT_UPLOAD=5
-RATE_LIMIT_WINDOW=1m
+```bash
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 ```
 
-*OBS: Gere `SESSION_SECRET` e `ENCRYPTION_KEY` com 2 execuções separadas do comando:
+Os limites de requisição (`RATE_LIMIT_*`) e a retenção de sessões (`SESSION_RETENTION_DAYS`) têm
+valores padrão; veja o `.env.example`.
 
-`node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`
+### Testes
 
-**3. Deploy**
+```bash
+npm test
+```
 
-O Coolify executa o build e sobe os containers. As migrations do Prisma rodam automaticamente no startup da API via `entrypoint.sh`.
+## Deploy
 
-O nginx (container `web`) serve o frontend e faz proxy de `/api/*` para a API.
+O `docker-compose.coolify.yml` sobe a API e a interface (nginx servindo o frontend e fazendo proxy
+de `/api/*`). As migrations do Prisma rodam automaticamente na inicialização da API. Basta
+configurar as mesmas variáveis do `.env` no ambiente de deploy, com `ALLOWED_ORIGINS` apontando
+para a URL pública.
+
+## Autor
+
+**Christian Mathias Michelson** · [github.com/Chris-Mathias](https://github.com/Chris-Mathias)
